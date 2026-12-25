@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#12161a">
+<title>Telecamere di casa</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/static/icon.svg">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<form id="login" class="login" hidden>
+  <h1>Telecamere di casa</h1>
+  <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+  <button class="primary">Entra</button>
+  <p class="error" role="alert"></p>
+</form>
+
+<div id="app" hidden>
+  <nav aria-label="Sezioni">
+    <button data-tab="cameras">Telecamere</button>
+    <button data-tab="events">Eventi</button>
+    <button data-tab="system">Sistema</button>
+  </nav>
+
+  <main>
+    <section id="cameras">
+      <div class="bar">
+        <button id="all-on">Riattiva tutte</button>
+        <button id="all-off">Oscura tutte</button>
+        <button id="add" class="primary">Aggiungi telecamera</button>
+      </div>
+      <div id="grid" class="grid"></div>
+    </section>
+
+    <section id="events" hidden>
+      <div class="bar"><label>Telecamera <select id="event-camera"></select></label></div>
+      <div id="event-list" class="grid"></div>
+      <button id="more" hidden>Mostra eventi precedenti</button>
+    </section>
+
+    <section id="system" hidden>
+      <dl id="stats"></dl>
+      <form id="settings">
+        <h2>Registrazioni</h2>
+        <label>Conserva gli eventi per (giorni)<input name="event_days" type="number" min="1" max="365" required></label>
+        <label>Conserva la registrazione continua per (giorni, 0 = spenta)<input name="continuous_days" type="number" min="0" max="90" required></label>
+        <p class="hint">La registrazione continua occupa indicativamente 25–30 GB al giorno per telecamera.</p>
+        <button class="primary">Salva e riavvia Frigate</button>
+      </form>
+      <h2>Manutenzione</h2>
+      <div class="bar">
+        <a class="button" id="frigate-link" target="_blank" rel="noopener">Apri Frigate completo</a>
+        <button id="restart">Riavvia Frigate</button>
+        <button id="logout">Esci</button>
+      </div>
+    </section>
+  </main>
+</div>
+
+<dialog id="viewer" aria-labelledby="v-name">
+  <header><h2 id="v-name"></h2><button id="v-close">Chiudi</button></header>
+  <div id="v-video" class="video"></div>
+  <p id="v-error" class="error" role="status"></p>
+  <div class="controls">
+    <div class="pad" role="group" aria-label="Muovi la telecamera">
+      <button data-move="up" aria-label="Su">▲</button>
+      <button data-move="left" aria-label="Sinistra">◀</button>
+      <button data-move="right" aria-label="Destra">▶</button>
+      <button data-move="down" aria-label="Giù">▼</button>
+      <select id="v-step" aria-label="Ampiezza del movimento">
+        <option value="5">5°</option><option value="15" selected>15°</option><option value="45">45°</option>
+      </select>
+    </div>
+    <div class="panel">
+      <div class="bar">
+        <button id="v-quality">Passa a bassa qualità</button>
+        <a class="button" id="v-photo" download>Scatta foto</a>
+        <button id="v-siren" class="danger">Suona sirena</button>
+        <button id="v-siren-off">Ferma sirena</button>
+      </div>
+      <div id="v-switches"></div>
+      <label class="row">Visione notturna
+        <select id="v-night"><option value="auto">Automatica</option><option value="on">Sempre</option><option value="off">Mai</option></select>
+      </label>
+      <h3>Posizioni salvate</h3>
+      <div id="v-presets" class="bar"></div>
+      <form id="v-preset-form" class="bar"><input name="name" maxlength="32" placeholder="Es. Porta d'ingresso" aria-label="Nome della posizione" required><button>Salva posizione attuale</button></form>
+      <h3>Telecamera</h3>
+      <div class="bar">
+        <button id="v-edit">Modifica dati</button>
+        <button id="v-calibrate">Ricalibra motore</button>
+        <button id="v-reboot">Riavvia</button>
+        <button id="v-delete" class="danger">Rimuovi</button>
+      </div>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="editor" aria-labelledby="e-title">
+  <form id="camera-form">
+    <h2 id="e-title"></h2>
+    <div id="e-discover"><button type="button" id="scan">Cerca in rete</button><div id="found" class="bar" role="status"></div></div>
+    <label>Nome<input name="name" maxlength="40" required></label>
+    <label>Indirizzo IP<input name="host" inputmode="decimal" placeholder="192.168.1.50" required></label>
+    <label>Utente dell'Account telecamera<input name="user" autocomplete="off" required></label>
+    <label>Password dell'Account telecamera<input name="password" type="password" autocomplete="new-password" required></label>
+    <label>Password dell'account TP-Link (facoltativa)<input name="cloud_password" type="password" autocomplete="new-password"></label>
+    <p class="hint">Serve con i firmware recenti per muovere la telecamera e usare i comandi. Resta salvata solo sul tuo Raspberry.</p>
+    <p class="error" role="alert"></p>
+    <div class="bar"><button class="primary">Salva</button><button type="button" id="e-cancel">Annulla</button></div>
+  </form>
+</dialog>
+
+<dialog id="player"><header><h2 id="p-title"></h2><button id="p-close">Chiudi</button></header>
+  <video id="p-video" controls playsinline autoplay></video>
+  <p class="error" role="status"></p>
+  <div class="bar"><a class="button" id="p-download">Scarica clip</a></div></dialog>
+
+<div id="toast" role="status"></div>
+<script type="module" src="/static/app.js"></script>
+</body>
+</html>

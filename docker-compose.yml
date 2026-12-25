@@ -1,0 +1,38 @@
+name: c210
+
+services:
+  dashboard:
+    build: ./dashboard
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:?esegui prima ./install.sh}
+      LAN_SUBNET: ${LAN_SUBNET:-192.168.1.0/24}
+      TZ: ${TZ:-Europe/Rome}
+    volumes:
+      - ./data/dashboard:/data
+      - ./data/frigate:/frigate
+    security_opt:
+      - no-new-privileges:true
+
+  frigate:
+    image: ghcr.io/blakeblackshear/frigate:0.18.4
+    restart: unless-stopped
+    stop_grace_period: 30s
+    shm_size: "512mb"
+    depends_on:
+      dashboard:
+        condition: service_healthy   # scrive config.yml al primo avvio
+    ports:
+      - "8971:8971"   # interfaccia completa di Frigate, con login
+      # Le porte 5000 e 1984 non hanno login: NON pubblicarle.
+    environment:
+      TZ: ${TZ:-Europe/Rome}
+    volumes:
+      - ./data/frigate:/config
+      - ${MEDIA_DIR:-./media}:/media/frigate
+      - type: tmpfs
+        target: /tmp/cache
+        tmpfs:
+          size: 1000000000
