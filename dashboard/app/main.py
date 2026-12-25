@@ -3,6 +3,7 @@ import ipaddress
 import logging
 import os
 import re
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
@@ -32,6 +33,9 @@ LAN_SUBNET = os.environ.get("LAN_SUBNET", "192.168.1.0/24")
 STATIC = Path(__file__).parent / "static"
 CLIPS = DATA / "clips"
 MAX_CACHED_CLIPS = 20
+SYNC_SECONDS = 20
+# Frigate salva a pezzi di 10 s: prima di allora il clip sarebbe tronco.
+CLIP_SETTLE_SECONDS = 15
 
 EVENT_ID = re.compile(r"^[0-9.]+-[A-Za-z0-9]+$")
 PUBLIC = {"/", "/healthz", "/api/login", "/manifest.webmanifest"}
@@ -45,6 +49,7 @@ store = Store(DATA / "cameras.json")
 clients: dict[str, TapoClient] = {}
 clip_lock = asyncio.Lock()
 config_lock = asyncio.Lock()
+sync_lock = asyncio.Lock()
 
 
 @asynccontextmanager
@@ -53,7 +58,9 @@ async def lifespan(app: FastAPI):
     CLIPS.mkdir(parents=True, exist_ok=True)
     async with httpx.AsyncClient(timeout=15, trust_env=False) as client:
         app.state.http = client
+        task = asyncio.create_task(sync_loop())
         yield
+        task.cancel()
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -184,6 +191,8 @@ def public(cam: dict) -> dict:
         "host": cam["host"],
         "user": cam["user"],
         "has_cloud_password": bool(cam.get("cloud_password")),
+        "active": cam.get("active", True),
+        "capture": cam.get("capture", "both"),
     }
 
 
@@ -199,6 +208,72 @@ async def apply_config() -> bool:
         except httpx.HTTPError:
             log.warning("Riavvio di Frigate non riuscito")
             return False
+
+
+# --- Attivazione e cattura ---------------------------------------------------
+
+
+def wanted_features(cam: dict) -> dict[str, bool]:
+    active, capture = cam.get("active", True), cam.get("capture", "both")
+    return {
+        "detect": active,
+        "recordings": active and capture in ("video", "both"),
+        "snapshots": active and capture in ("photo", "both"),
+    }
+
+
+async def sync_frigate() -> bool:
+    """Porta Frigate allo stato scelto, senza riavviarlo. False se non risponde."""
+    async with sync_lock:
+        try:
+            r = await app.state.http.get(f"{FRIGATE}/api/config", timeout=5)
+            r.raise_for_status()
+            current = r.json()["cameras"]
+            complete = True
+            for cam in list(store.cameras):
+                if cam["id"] not in current:  # Frigate si sta ancora riavviando
+                    complete = False
+                    continue
+                now = current[cam["id"]]
+                sections = {"detect": "detect", "recordings": "record", "snapshots": "snapshots"}
+                for feature, value in wanted_features(cam).items():
+                    if now[sections[feature]]["enabled"] == value:
+                        continue
+                    r = await app.state.http.put(
+                        f"{FRIGATE}/api/camera/{cam['id']}/set/{feature}",
+                        json={"value": "ON" if value else "OFF"},
+                    )
+                    r.raise_for_status()
+            return complete
+        except (httpx.HTTPError, ValueError, KeyError):
+            return False
+
+
+async def sync_loop():
+    """Recupera i cambi fatti mentre Frigate era spento o in riavvio."""
+    while True:
+        try:
+            await sync_frigate()
+        except Exception:
+            log.exception("Sincronizzazione con Frigate non riuscita")
+        await asyncio.sleep(SYNC_SECONDS)
+
+
+async def set_active(cams: list[dict], value: bool) -> dict:
+    """Attiva: scopre l'obiettivo e salva. Disattiva: non salva e lo oscura."""
+    for cam in cams:
+        store.update(cam["id"], {"active": value})
+    synced = await sync_frigate()
+
+    async def lens(cam: dict) -> str | None:
+        try:
+            await run_in_threadpool(tapo(cam["id"]).switch, "privacy", not value)
+        except TapoError:
+            return cam["name"]
+        return None
+
+    results = await asyncio.gather(*(lens(c) for c in cams))
+    return {"synced": synced, "lens_failed": [name for name in results if name]}
 
 
 @app.get("/api/cameras")
@@ -283,6 +358,10 @@ async def switch(cam_id: str, key: str, body: Switch):
     if key not in SWITCHES:
         raise HTTPException(404)
     await run_in_threadpool(tapo(cam_id).switch, key, body.value)
+    if key == "privacy" and body.value:
+        # Con l'obiettivo coperto non può salvare nulla: risulta disattivata.
+        store.update(cam_id, {"active": False})
+        await sync_frigate()
     return {"ok": True}
 
 
@@ -312,19 +391,37 @@ async def action(cam_id: str, name: str):
     return {"ok": True}
 
 
-@app.post("/api/privacy")
-async def privacy_all(body: Switch):
-    """Oscura o riattiva tutte le telecamere; dice quali non hanno risposto."""
+class Capture(BaseModel):
+    mode: Literal["photo", "video", "both"]
 
-    async def one(cam: dict) -> str | None:
-        try:
-            await run_in_threadpool(tapo(cam["id"]).switch, "privacy", body.value)
-        except TapoError:
-            return cam["name"]
-        return None
 
-    results = await asyncio.gather(*(one(c) for c in list(store.cameras)))
-    return {"failed": [name for name in results if name]}
+@app.post("/api/active")
+async def active_all(body: Switch):
+    return await set_active(list(store.cameras), body.value)
+
+
+@app.post("/api/cameras/{cam_id}/active")
+async def active_one(cam_id: str, body: Switch):
+    return await set_active([camera(cam_id)], body.value)
+
+
+@app.post("/api/cameras/{cam_id}/capture")
+async def capture(cam_id: str, body: Capture):
+    camera(cam_id)
+    store.update(cam_id, {"capture": body.mode})
+    return {"synced": await sync_frigate()}
+
+
+@app.post("/api/cameras/{cam_id}/record")
+async def record_now(cam_id: str):
+    """Salva subito 30 secondi di video tra gli eventi."""
+    if not wanted_features(camera(cam_id))["recordings"]:
+        raise HTTPException(409, "Attiva la telecamera e scegli Video oppure Foto e video.")
+    r = await app.state.http.post(
+        f"{FRIGATE}/api/events/{cam_id}/manuale/create", json={"duration": 30}
+    )
+    r.raise_for_status()
+    return {"ok": True}
 
 
 # --- Immagini, eventi e sistema (da Frigate) ---------------------------------
@@ -377,13 +474,18 @@ async def events(camera: str = "", before: float | None = None, limit: int = 24)
         params["before"] = before
     r = await app.state.http.get(f"{FRIGATE}/api/events", params=params)
     r.raise_for_status()
-    keys = ("id", "camera", "label", "start_time", "end_time", "has_clip")
+    keys = ("id", "camera", "label", "start_time", "end_time", "has_clip", "has_snapshot")
     return [{k: e.get(k) for k in keys} for e in r.json()]
 
 
 @app.get("/api/events/{eid}/thumbnail.jpg")
 async def thumbnail(eid: str):
     return await frigate_image(f"/api/events/{event_id(eid)}/thumbnail.jpg")
+
+
+@app.get("/api/events/{eid}/photo.jpg")
+async def photo(eid: str):
+    return await frigate_image(f"/api/events/{event_id(eid)}/snapshot.jpg", {"bbox": 0})
 
 
 def prune_clips() -> None:
@@ -401,7 +503,8 @@ async def clip(eid: str, download: bool = False):
             info = await app.state.http.get(f"{FRIGATE}/api/events/{eid}")
             if not info.is_success:
                 raise HTTPException(404, "Evento non trovato")
-            if info.json().get("end_time") is None:
+            end = info.json().get("end_time")
+            if end is None or end + CLIP_SETTLE_SECONDS > time.time():
                 raise HTTPException(409, "Evento ancora in corso: riprova tra poco.")
             tmp = path.with_suffix(".part")
             url = f"{FRIGATE}/api/events/{eid}/clip.mp4"

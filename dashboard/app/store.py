@@ -134,7 +134,6 @@ def build_config(existing: dict | None, cameras: list[dict], settings: dict) -> 
             },
             "detect": {"enabled": True, "width": 640, "height": 360, "fps": 5},
             "objects": {"track": ["person", "car", "dog", "cat"]},
-            "snapshots": {"enabled": True},
             "version": "0.18-0",
         }
 
@@ -146,6 +145,10 @@ def build_config(existing: dict | None, cameras: list[dict], settings: dict) -> 
         section["retain"] = {**(section.get("retain") or {}), "days": settings["event_days"]}
         record[kind] = section
     cfg["record"] = record
+    snapshots = dict(cfg.get("snapshots") or {})
+    snapshots["enabled"] = True
+    snapshots["retain"] = {**(snapshots.get("retain") or {}), "default": settings["event_days"]}
+    cfg["snapshots"] = snapshots
 
     streams: dict = {}
     for cam in cameras:

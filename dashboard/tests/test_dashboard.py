@@ -112,6 +112,7 @@ def test_modifiche_fatte_in_frigate_restano():
     assert "giardino" in again["cameras"]["a"]["zones"]
     assert again["notifications"] == {"enabled": True}
     assert again["record"]["alerts"]["retain"]["days"] == 3
+    assert again["snapshots"]["retain"]["default"] == 3
 
 
 def test_id_unici(tmp_path):
@@ -191,3 +192,94 @@ def test_verifica_rtsp():
     assert good is None
     assert "non corretti" in bad
     assert "non risponde" in offline
+
+
+class FakeFrigate:
+    """Imita /api/config e /api/camera/{id}/set/{feature}."""
+
+    def __init__(self, cams):
+        import httpx
+
+        section = lambda: {k: {"enabled": True} for k in ("detect", "record", "snapshots")}
+        self.cameras = {c: section() for c in cams}
+        self.online, self.puts = True, 0
+
+        def handler(req):
+            if not self.online:
+                raise httpx.ConnectError("spento")
+            if req.method == "PUT":
+                import json
+
+                _, _, _, cam, _, feature = req.url.path.split("/")
+                key = {"recordings": "record"}.get(feature, feature)
+                self.cameras[cam][key]["enabled"] = json.loads(req.content)["value"] == "ON"
+                self.puts += 1
+                return httpx.Response(200, json={"success": True})
+            if req.url.path == "/api/config":
+                return httpx.Response(200, json={"cameras": self.cameras})
+            return httpx.Response(200, json={})
+
+        self.http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+    def state(self, cam):
+        return tuple(self.cameras[cam][k]["enabled"] for k in ("detect", "record", "snapshots"))
+
+
+def test_attiva_una_o_tutte(main, client, monkeypatch):
+    for n, name in enumerate(("Uno", "Due")):
+        main.store.add({**CAM, "name": name, "host": f"192.168.1.{n + 10}"})
+    frigate = FakeFrigate(["uno", "due"])
+    main.app.state.http = frigate.http
+    lens = {}
+
+    class FakeTapo:
+        def __init__(self, cam):
+            self.id = cam["id"]
+
+        def switch(self, key, value):
+            if self.id == "due":
+                raise tapo.TapoError("no")
+            lens[self.id] = value
+
+    monkeypatch.setattr(main, "TapoClient", FakeTapo)
+    login(client)
+    post = lambda path, body=None: client.post(f"/api/{path}", json=body, headers=HDR)
+
+    assert post("cameras/uno/active", {"value": False}).json() == {
+        "synced": True, "lens_failed": [],
+    }
+    assert frigate.state("uno") == (False, False, False) and lens["uno"] is True
+    assert frigate.state("due") == (True, True, True)
+    assert post("cameras/uno/record").status_code == 409
+
+    assert post("active", {"value": False}).json()["lens_failed"] == ["Due"]
+    assert frigate.state("due") == (False, False, False)  # non salva comunque
+    post("active", {"value": True})
+    assert frigate.state("uno") == (True, True, True) and lens["uno"] is False
+
+    post("cameras/uno/capture", {"mode": "photo"})
+    assert frigate.state("uno") == (True, False, True)
+    assert post("cameras/uno/record").status_code == 409
+    post("cameras/uno/capture", {"mode": "video"})
+    assert frigate.state("uno") == (True, True, False)
+    assert post("cameras/uno/record").status_code == 200
+
+    post("cameras/uno/switch/privacy", {"value": True})
+    assert main.store.get("uno")["active"] is False
+    assert frigate.state("uno") == (False, False, False)
+
+
+def test_attivazione_recuperata_dopo_riavvio(main, client):
+    main.store.add({**CAM, "name": "Uno"})
+    frigate = FakeFrigate(["uno"])
+    main.app.state.http = frigate.http
+    login(client)
+    frigate.online = False
+    r = client.post("/api/cameras/uno/capture", json={"mode": "photo"}, headers=HDR)
+    assert r.json() == {"synced": False}
+    frigate.online = True
+    assert asyncio.run(main.sync_frigate()) is True
+    assert frigate.state("uno") == (True, False, True)
+    puts = frigate.puts
+    asyncio.run(main.sync_frigate())
+    assert frigate.puts == puts  # già allineato: nessun comando ripetuto

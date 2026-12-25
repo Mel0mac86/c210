@@ -27,10 +27,11 @@
   <main>
     <section id="cameras">
       <div class="bar">
-        <button id="all-on">Riattiva tutte</button>
-        <button id="all-off">Oscura tutte</button>
+        <button id="all-on">Attiva tutte</button>
+        <button id="all-off">Disattiva tutte</button>
         <button id="add" class="primary">Aggiungi telecamera</button>
       </div>
+      <p class="hint">Una telecamera attiva salva foto o video quando vede persone, auto, cani o gatti. Disattivata non salva nulla e copre l'obiettivo.</p>
       <div id="grid" class="grid"></div>
     </section>
 
@@ -77,6 +78,7 @@
       <div class="bar">
         <button id="v-quality">Passa a bassa qualità</button>
         <a class="button" id="v-photo" download>Scatta foto</a>
+        <button id="v-record">Registra 30 secondi</button>
         <button id="v-siren" class="danger">Suona sirena</button>
         <button id="v-siren-off">Ferma sirena</button>
       </div>
@@ -115,8 +117,9 @@
 
 <dialog id="player"><header><h2 id="p-title"></h2><button id="p-close">Chiudi</button></header>
   <video id="p-video" controls playsinline autoplay></video>
+  <img id="p-photo" alt="Foto dell'evento">
   <p class="error" role="status"></p>
-  <div class="bar"><a class="button" id="p-download">Scarica clip</a></div></dialog>
+  <div class="bar"><a class="button" id="p-download">Scarica video</a><a class="button" id="p-photo-download" download>Scarica foto</a></div></dialog>
 
 <div id="toast" role="status"></div>
 <script type="module" src="/static/app.js"></script>

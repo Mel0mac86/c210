@@ -6,7 +6,8 @@ const SWITCHES = {
   alarm: "Allarme automatico",
   led: "Luce di stato",
 };
-const LABELS = {person: "Persona", car: "Auto", dog: "Cane", cat: "Gatto"};
+const LABELS = {person: "Persona", car: "Auto", dog: "Cane", cat: "Gatto", manuale: "Registrazione manuale"};
+const CAPTURE = {both: "Foto e video", photo: "Solo foto", video: "Solo video"};
 let cameras = [], current = null, editing = null, quality = "", tab = "cameras";
 
 /* --- Base --- */
@@ -105,13 +106,46 @@ async function loadCameras() {
       el("span", {className: "shot"}, img, status),
       el("span", {className: "caption"}, cam.name, el("small", {textContent: "Apri diretta"})));
     tile.addEventListener("click", () => openViewer(cam));
-    return tile;
+    return el("div", {className: cam.active ? "card" : "card off"}, tile, ...cameraControls(cam));
   }));
   if (!cameras.length)
     $("grid").append(el("p", {className: "empty", textContent: "Nessuna telecamera. Premi «Aggiungi telecamera»: le Tapo accese nella tua rete vengono cercate in automatico."}));
   $("event-camera").replaceChildren(el("option", {value: "", textContent: "Tutte"}),
     ...cameras.map((c) => el("option", {value: c.id, textContent: c.name})));
   refreshShots();
+}
+function cameraControls(cam) {
+  const box = el("input", {type: "checkbox", checked: cam.active});
+  box.setAttribute("role", "switch");
+  box.addEventListener("change", async () => {
+    box.disabled = true;
+    try { activeResult(await api(`cameras/${cam.id}/active`, "POST", {value: box.checked}), box.checked, cam.name); }
+    catch (e) { toast(e.message); }
+    await loadCameras().catch(() => {});
+  });
+  const mode = el("select", {}, ...Object.entries(CAPTURE).map(([value, textContent]) => el("option", {value, textContent})));
+  mode.value = cam.capture;
+  mode.addEventListener("change", async () => {
+    mode.disabled = true;
+    try {
+      const r = await api(`cameras/${cam.id}/capture`, "POST", {mode: mode.value});
+      cam.capture = mode.value;
+      toast(`${cam.name}: ${CAPTURE[mode.value].toLowerCase()}.` + (r.synced ? "" : LATER));
+    } catch (e) { mode.value = cam.capture; toast(e.message); }
+    mode.disabled = false;
+  });
+  return [
+    el("label", {className: "row"}, cam.active ? "Attiva" : "Disattivata", box),
+    el("label", {className: "row"}, "Quando vede qualcosa", mode),
+  ];
+}
+const LATER = " Frigate non risponde: sarà applicato appena torna attivo.";
+function activeResult({synced, lens_failed}, value, who) {
+  let text = `${who}: ${value ? "attivazione" : "disattivazione"} ${synced ? "eseguita." : "salvata."}`;
+  if (!synced) text += LATER;
+  if (lens_failed.length)
+    text += ` Obiettivo ${value ? "non scoperto" : "non coperto"} su: ${lens_failed.join(", ")}.`;
+  toast(text);
 }
 function refreshShots() {
   if (document.hidden || tab !== "cameras" || document.querySelector("dialog[open]") || $("app").hidden) return;
@@ -120,11 +154,11 @@ function refreshShots() {
 setInterval(refreshShots, 5000);
 
 async function setAll(value) {
-  const {failed} = await api("privacy", "POST", {value});
-  toast(failed.length ? "Non hanno risposto: " + failed.join(", ") : value ? "Tutte le telecamere sono oscurate." : "Tutte le telecamere sono attive.");
+  activeResult(await api("active", "POST", {value}), value, "Tutte le telecamere");
+  await loadCameras();
 }
-onClick($("all-on"), () => setAll(false));
-onClick($("all-off"), () => setAll(true));
+onClick($("all-on"), () => setAll(true));
+onClick($("all-off"), () => setAll(false));
 
 /* --- Diretta e comandi --- */
 let playerClass;
@@ -202,6 +236,7 @@ onClick($("v-quality"), async () => {
   $("v-quality").textContent = quality ? "Passa ad alta qualità" : "Passa a bassa qualità";
   await startVideo();
 });
+onClick($("v-record"), async () => { await command("record"); toast("Registrazione avviata: tra un minuto la trovi in Eventi."); });
 onClick($("v-siren"), async () => {
   if (confirm("Far suonare la sirena adesso?")) { await command("action/siren_on"); toast("Sirena attivata."); }
 });
@@ -223,7 +258,7 @@ onSubmit($("v-preset-form"), async ({name}) => {
   await loadState();
 });
 $("v-close").addEventListener("click", () => $("viewer").close());
-$("viewer").addEventListener("close", () => { current = null; $("v-video").replaceChildren(); refreshShots(); });
+$("viewer").addEventListener("close", () => { current = null; $("v-video").replaceChildren(); loadCameras().catch(() => {}); });
 
 /* --- Aggiungi / modifica --- */
 function openEditor(cam) {
@@ -272,16 +307,25 @@ async function loadEvents(reset) {
   if (!reset && oldest) params.set("before", oldest);
   const list = await api("events?" + params);
   const names = Object.fromEntries(cameras.map((c) => [c.id, c.name]));
-  const tiles = list.map((ev) => {
+  // Con end_time nel futuro la registrazione manuale è ancora in corso.
+  const done = (ev) => ev.end_time && ev.end_time + 15 < Date.now() / 1000;
+  const tiles = list.filter((ev) => ev.has_clip || ev.has_snapshot || !ev.end_time).map((ev) => {
     const when = new Date(ev.start_time * 1000).toLocaleString("it-IT", {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"});
     const title = `${LABELS[ev.label] || ev.label}, ${names[ev.camera] || ev.camera}`;
-    const tile = el("button", {className: "tile", disabled: !ev.has_clip || !ev.end_time},
+    const tile = el("button", {className: "tile", disabled: !done(ev)},
       el("span", {className: "shot"}, el("img", {src: `/api/events/${ev.id}/thumbnail.jpg`, alt: "", loading: "lazy"})),
-      el("span", {className: "caption"}, title, el("small", {textContent: ev.end_time ? when : "In corso"})));
+      el("span", {className: "caption"}, title, el("small", {textContent: done(ev) ? `${when} · ${ev.has_clip ? "video" : "foto"}` : "In corso"})));
     tile.addEventListener("click", () => {
       $("p-title").textContent = `${title}, ${when}`;
       $("player").querySelector(".error").textContent = "";
-      $("p-video").src = `/api/events/${ev.id}/clip.mp4`;
+      const photo = `/api/events/${ev.id}/photo.jpg`;
+      $("p-video").hidden = $("p-download").hidden = !ev.has_clip;
+      $("p-photo").hidden = ev.has_clip;
+      $("p-photo-download").hidden = !ev.has_snapshot;
+      if (ev.has_clip) $("p-video").src = `/api/events/${ev.id}/clip.mp4`;
+      else $("p-photo").src = photo;
+      $("p-photo-download").href = photo;
+      $("p-photo-download").download = `${ev.id}.jpg`;
       $("p-download").href = `/api/events/${ev.id}/clip.mp4?download=true`;
       $("player").showModal();
     });
@@ -299,7 +343,7 @@ $("p-video").addEventListener("error", () => {
   if ($("player").open) $("player").querySelector(".error").textContent = "Clip non disponibile.";
 });
 $("p-close").addEventListener("click", () => $("player").close());
-$("player").addEventListener("close", () => { $("p-video").removeAttribute("src"); $("p-video").load(); });
+$("player").addEventListener("close", () => { $("p-video").removeAttribute("src"); $("p-video").load(); $("p-photo").removeAttribute("src"); });
 
 /* --- Sistema --- */
 async function loadSystem(fillForm) {

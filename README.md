@@ -13,8 +13,8 @@ C210 ──(solo rete di casa)──> Raspberry: Frigate + dashboard ──(Tail
 - Cerca le telecamere in rete, verifica la password e configura Frigate da sola
 - Diretta con audio, movimento, posizioni salvate, foto
 - Privacy, sirena, allarme, rilevamento, inseguimento, visione notturna, LED, riavvio
-- «Oscura tutte» e «Riattiva tutte» con un tocco
-- Eventi (persone, auto, cani, gatti) con clip da vedere o scaricare
+- Attiva o disattiva una telecamera o tutte insieme; per ognuna scegli foto, video o entrambi
+- Eventi (persone, auto, cani, gatti) con foto e video da vedere o scaricare
 - Spazio su disco e giorni di conservazione
 
 ## Cosa comprare
@@ -67,6 +67,17 @@ Nega Internet agli IP delle telecamere (parental control, filtri o VLAN), anche 
 Se puoi, lascia aperta solo la porta UDP 123 per l'orologio.
 
 Verifica: con il telefono in 4G e **Tailscale spento**, l'app Tapo deve dare la telecamera offline.
+
+## Attivare e disattivare
+
+- **Attiva:** scopre l'obiettivo e salva quando vede una persona, un'auto, un cane o un gatto.
+- **Disattivata:** non salva nulla e copre l'obiettivo. Per coprirlo servono i comandi Tapo:
+  se la telecamera non risponde, la dashboard avvisa.
+- **Solo foto:** ferma anche la registrazione continua di quella telecamera.
+- **Registra 30 secondi**, nella diretta, salva subito un video tra gli eventi.
+- Coprire l'obiettivo con «Privacy» disattiva la telecamera; per riaccenderla usa «Attiva».
+
+Queste scelte valgono anche dopo un riavvio e hanno la precedenza su quelle fatte in Frigate.
 
 ## Uso quotidiano
 

@@ -38,6 +38,9 @@ dialog::backdrop{background:#000a}
 dialog header{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px}
 .video{aspect-ratio:16/9;background:#000;border-radius:8px;overflow:hidden;max-height:65dvh;width:100%}
 .video>*{display:block;width:100%;height:100%}
+#p-photo{display:block;max-width:100%;max-height:70dvh;margin:0 auto 12px}
+.card{border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--card)}.card .tile{border:0;border-radius:0}.card .row{padding:4px 12px;border:0;border-top:1px solid var(--line)}
+.off .shot img{opacity:.35}
 #p-video{width:100%;max-height:70dvh;background:#000;margin-bottom:12px}
 .controls{display:grid;grid-template-columns:190px 1fr;gap:28px;margin-top:16px}
 .pad{display:grid;grid-template:repeat(3,58px)/repeat(3,58px);gap:6px}
