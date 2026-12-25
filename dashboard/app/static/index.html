@@ -48,8 +48,21 @@
         <label>Conserva gli eventi per (giorni)<input name="event_days" type="number" min="1" max="365" required></label>
         <label>Conserva la registrazione continua per (giorni, 0 = spenta)<input name="continuous_days" type="number" min="0" max="90" required></label>
         <p class="hint">La registrazione continua occupa indicativamente 25–30 GB al giorno per telecamera.</p>
+        <label class="row">Riconoscimento dei volti<input name="faces" type="checkbox" role="switch"></label>
+        <p class="hint" id="faces-hint"></p>
         <button class="primary">Salva e riavvia Frigate</button>
       </form>
+      <div id="faces" hidden>
+        <h2>Persone conosciute</h2>
+        <p class="hint">Carica foto nitide e frontali, meglio 5–10 per persona. Quando una telecamera la riconosce, il nome compare in Eventi. Restano sul tuo dispositivo: chiedi il permesso a chi aggiungi.</p>
+        <div id="face-list" class="bar"></div>
+        <form id="face-form">
+          <label>Nome<input name="name" maxlength="30" required></label>
+          <label>Foto<input name="photos" type="file" accept="image/jpeg,image/png" multiple required></label>
+          <button class="primary">Aggiungi foto</button>
+          <p class="error" role="alert"></p>
+        </form>
+      </div>
       <h2>Manutenzione</h2>
       <div class="bar">
         <a class="button" id="frigate-link" target="_blank" rel="noopener">Apri Frigate completo</a>

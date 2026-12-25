@@ -2,6 +2,7 @@
 
 import json
 import os
+import platform
 import re
 import threading
 import unicodedata
@@ -10,7 +11,8 @@ from urllib.parse import quote
 
 import yaml
 
-DEFAULT_SETTINGS = {"event_days": 14, "continuous_days": 0}
+# faces: None = decide faces_support()
+DEFAULT_SETTINGS = {"event_days": 14, "continuous_days": 0, "faces": None}
 RESERVED_IDS = {"birdseye"}
 
 
@@ -24,6 +26,30 @@ def write_private(path: Path, text: str) -> None:
         f.flush()
         os.fsync(f.fileno())
     tmp.replace(path)
+
+
+def faces_support(machine: str | None = None, cpuinfo: str | None = None) -> str:
+    """Riconoscimento volti su questo processore: "yes", "experimental" o "no".
+
+    Su Intel/AMD senza AVX2 Frigate va in crash. La guida di Frigate non garantisce
+    i processori ARM (Raspberry): lì si attiva solo a mano.
+    """
+    machine = (machine or platform.machine()).lower()
+    if machine in ("aarch64", "arm64"):
+        return "experimental"
+    if cpuinfo is None:
+        try:
+            cpuinfo = Path("/proc/cpuinfo").read_text()
+        except OSError:
+            cpuinfo = ""
+    return "yes" if "avx2" in cpuinfo.split() else "no"
+
+
+def faces_enabled(settings: dict) -> bool:
+    support = faces_support()
+    if settings["faces"] is None:
+        return support == "yes"
+    return settings["faces"] and support != "no"
 
 
 def slugify(name: str) -> str:
@@ -149,6 +175,11 @@ def build_config(existing: dict | None, cameras: list[dict], settings: dict) -> 
     snapshots["enabled"] = True
     snapshots["retain"] = {**(snapshots.get("retain") or {}), "default": settings["event_days"]}
     cfg["snapshots"] = snapshots
+
+    cfg["face_recognition"] = {
+        **(cfg.get("face_recognition") or {}),
+        "enabled": faces_enabled(settings),
+    }
 
     streams: dict = {}
     for cam in cameras:

@@ -32,6 +32,9 @@ Con 4 o più telecamere conviene aggiungere un acceleratore Hailo-8L (AI HAT+ da
 da configurare a mano seguendo la
 [guida di Frigate](https://docs.frigate.video/frigate/installation#hailo-8).
 
+Se vuoi il riconoscimento dei volti, scegli un **mini PC Intel N100** con 8 GB o più al posto del
+Raspberry: `install.sh` funziona allo stesso modo su Debian o Ubuntu.
+
 ## Installazione
 
 ### 1. Telecamere, dall'app Tapo
@@ -78,6 +81,22 @@ Verifica: con il telefono in 4G e **Tailscale spento**, l'app Tapo deve dare la 
 - Coprire l'obiettivo con «Privacy» disattiva la telecamera; per riaccenderla usa «Attiva».
 
 Queste scelte valgono anche dopo un riavvio e hanno la precedenza su quelle fatte in Frigate.
+
+## Riconoscimento dei volti
+
+Persone, auto, cani e gatti vengono riconosciuti sempre. Per sapere anche **chi** è una
+persona, vai in *Sistema*, attiva **Riconoscimento dei volti**, salva e aggiungi le foto.
+
+| Dispositivo | Volti |
+|---|---|
+| Mini PC Intel/AMD con AVX2 (es. Intel N100) | Supportato, già attivo |
+| Raspberry Pi 5 | Sperimentale, si attiva a mano: la guida di Frigate chiede AVX2, che i Raspberry non hanno |
+| Intel/AMD senza AVX2 | Non disponibile |
+
+- Al primo avvio scarica i modelli da GitHub; poi tutto resta in locale.
+- L'analisi usa il video 640×360: riconosce solo volti vicini e ben illuminati.
+- Non usarlo per aprire porte o disattivare allarmi: può sbagliare.
+- Inquadra solo la tua proprietà e avvisa chi entra: sono dati biometrici.
 
 ## Uso quotidiano
 

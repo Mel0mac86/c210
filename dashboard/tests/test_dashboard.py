@@ -104,11 +104,11 @@ def test_solo_ip_di_casa(client, host):
 
 def test_modifiche_fatte_in_frigate_restano():
     cams = [{"id": "a", **CAM}]
-    settings = {"event_days": 14, "continuous_days": 0}
+    settings = {"event_days": 14, "continuous_days": 0, "faces": None}
     cfg = build_config(None, cams, settings)
     cfg["cameras"]["a"]["zones"] = {"giardino": {"coordinates": "0,0,1,0,1,1"}}
     cfg["notifications"] = {"enabled": True}
-    again = build_config(cfg, cams, {"event_days": 3, "continuous_days": 1})
+    again = build_config(cfg, cams, {"event_days": 3, "continuous_days": 1, "faces": False})
     assert "giardino" in again["cameras"]["a"]["zones"]
     assert again["notifications"] == {"enabled": True}
     assert again["record"]["alerts"]["retain"]["days"] == 3
@@ -283,3 +283,47 @@ def test_attivazione_recuperata_dopo_riavvio(main, client):
     puts = frigate.puts
     asyncio.run(main.sync_frigate())
     assert frigate.puts == puts  # già allineato: nessun comando ripetuto
+
+
+def test_supporto_volti(monkeypatch):
+    from app import store as st
+
+    assert st.faces_support("aarch64") == "experimental"
+    assert st.faces_support("x86_64", "flags : avx avx2") == "yes"
+    assert st.faces_support("x86_64", "flags : sse4_2 avx") == "no"
+    for support, auto, chosen in (("yes", True, True), ("experimental", False, True), ("no", False, False)):
+        monkeypatch.setattr(st, "faces_support", lambda s=support: s)
+        assert st.faces_enabled({"faces": None}) is auto
+        assert st.faces_enabled({"faces": True}) is chosen
+        assert st.faces_enabled({"faces": False}) is False
+
+
+def test_volti(main, client):
+    import httpx
+
+    calls = []
+
+    def handler(req):
+        calls.append((req.method, req.url.raw_path.decode(), req.content))
+        if req.url.path == "/api/faces":
+            return httpx.Response(200, json={"train": ["x.webp"], "Niccolò": ["a.webp"]})
+        if b"vuota" in req.content:
+            return httpx.Response(400, json={"message": "No face was detected.", "success": False})
+        return httpx.Response(200, json={"success": True})
+
+    main.app.state.http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    login(client)
+    assert client.get("/api/faces").json() == [{"name": "Niccolò", "photos": 1}]
+    send = lambda name, data: client.post(f"/api/faces/{name}", content=data, headers=HDR).status_code
+    assert send("Niccolò", b"\xff\xd8foto") == 200
+    method, path, body = calls[-1]
+    assert path == "/api/faces/Niccol%C3%B2/register" and b'name="file"' in body
+    assert send("Anna", b"\xff\xd8vuota") == 400
+    n = len(calls)
+    assert send("Anna", b"<html>") == 400
+    assert send("train", b"\xff\xd8foto") == 400
+    assert send("..", b"\xff\xd8foto") in (400, 404, 405)
+    assert len(calls) == n  # richieste non valide mai inoltrate
+    assert client.delete("/api/faces/Niccolò", headers=HDR).status_code == 200
+    assert b"a.webp" in calls[-1][2]
+    assert client.delete("/api/faces/Nessuno", headers=HDR).status_code == 404

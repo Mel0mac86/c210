@@ -32,8 +32,8 @@ async function api(path, method = "GET", body) {
   try {
     r = await fetch("/api/" + path, {
       method,
-      headers: {"X-C210": "1", ...(body && {"Content-Type": "application/json"})},
-      body: body && JSON.stringify(body),
+      headers: {"X-C210": "1", ...(body && !(body instanceof Blob) && {"Content-Type": "application/json"})},
+      body: body instanceof Blob ? body : body && JSON.stringify(body),
     });
   } catch {
     throw new Error("Raspberry non raggiungibile. Controlla la connessione e Tailscale.");
@@ -311,7 +311,7 @@ async function loadEvents(reset) {
   const done = (ev) => ev.end_time && ev.end_time + 15 < Date.now() / 1000;
   const tiles = list.filter((ev) => ev.has_clip || ev.has_snapshot || !ev.end_time).map((ev) => {
     const when = new Date(ev.start_time * 1000).toLocaleString("it-IT", {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"});
-    const title = `${LABELS[ev.label] || ev.label}, ${names[ev.camera] || ev.camera}`;
+    const title = `${ev.sub_label || LABELS[ev.label] || ev.label}, ${names[ev.camera] || ev.camera}`;
     const tile = el("button", {className: "tile", disabled: !done(ev)},
       el("span", {className: "shot"}, el("img", {src: `/api/events/${ev.id}/thumbnail.jpg`, alt: "", loading: "lazy"})),
       el("span", {className: "caption"}, title, el("small", {textContent: done(ev) ? `${when} · ${ev.has_clip ? "video" : "foto"}` : "In corso"})));
@@ -355,10 +355,52 @@ async function loadSystem(fillForm) {
   for (const c of cameras) if (s.fps) rows.push([c.name, s.fps[c.id] > 0 ? "Video in arrivo" : "Nessun video"]);
   $("stats").replaceChildren(...rows.flatMap(([k, v]) => [el("dt", {textContent: k}), el("dd", {textContent: v})]));
   if (fillForm) for (const k of ["event_days", "continuous_days"]) $("settings")[k].value = s.settings[k];
+  if (!fillForm) return;
+  const box = $("settings").faces;
+  box.checked = s.settings.faces;
+  box.disabled = s.faces_support === "no";
+  $("faces-hint").textContent = {
+    yes: "Riconosce le persone vicine di cui hai caricato le foto.",
+    experimental: "Sperimentale sul Raspberry: se dopo il riavvio Frigate non torna attivo, spegnilo e salva di nuovo.",
+    no: "Non disponibile: questo processore non ha le istruzioni AVX2.",
+  }[s.faces_support];
+  $("faces").hidden = !s.settings.faces;
+  if (s.settings.faces) await loadFaces();
 }
+async function loadFaces() {
+  let list;
+  try { list = await api("faces"); } catch (e) { $("face-list").textContent = e.message; return; }
+  $("face-list").replaceChildren(...list.map(({name, photos}) => {
+    const del = el("button", {textContent: `Elimina ${name} (${photos} foto)`});
+    onClick(del, async () => {
+      if (!confirm(`Eliminare «${name}» e le sue foto?`)) return;
+      await api(`faces/${encodeURIComponent(name)}`, "DELETE");
+      await loadFaces();
+    });
+    return del;
+  }));
+  if (!list.length) $("face-list").textContent = "Nessuna persona aggiunta.";
+}
+onSubmit($("face-form"), async ({name}) => {
+  const files = [...$("face-form").photos.files], failed = [];
+  for (const [i, file] of files.entries()) {
+    toast(`Carico la foto ${i + 1} di ${files.length}…`);
+    try { await api(`faces/${encodeURIComponent(name.trim())}`, "POST", file); }
+    catch (e) { failed.push(`${file.name}: ${e.message}`); }
+  }
+  await loadFaces();
+  toast(`Foto aggiunte: ${files.length - failed.length} su ${files.length}.`);
+  if (failed.length) throw new Error(failed.join(" "));
+  $("face-form").reset();
+});
 setInterval(() => { if (tab === "system" && !document.hidden && !$("app").hidden) loadSystem(false).catch(() => {}); }, 10000);
-onSubmit($("settings"), async (d) =>
-  afterRestart(await api("settings", "PUT", {event_days: +d.event_days, continuous_days: +d.continuous_days}), "Impostazioni salvate."));
+onSubmit($("settings"), async (d) => {
+  const faces = $("settings").faces.checked;
+  const r = await api("settings", "PUT", {event_days: +d.event_days, continuous_days: +d.continuous_days, faces});
+  $("faces").hidden = !faces;
+  if (faces) $("face-list").textContent = "Disponibile appena Frigate è tornato attivo.";
+  afterRestart(r, "Impostazioni salvate.");
+});
 onClick($("restart"), async () => {
   if (confirm("Riavviare Frigate? La registrazione si ferma per circa un minuto.")) afterRestart(await api("restart", "POST"), "Richiesta inviata.");
 });

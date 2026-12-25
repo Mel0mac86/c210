@@ -7,6 +7,7 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
+from urllib.parse import quote
 
 import httpx
 import websockets
@@ -18,7 +19,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import discovery
 from .auth import COOKIE, MAX_AGE, Auth
-from .store import Store, write_frigate_config
+from .store import Store, faces_enabled, faces_support, write_frigate_config
 from .tapo import ACTIONS, SWITCHES, TapoClient, TapoError
 
 logging.basicConfig(level=logging.INFO)
@@ -474,7 +475,7 @@ async def events(camera: str = "", before: float | None = None, limit: int = 24)
         params["before"] = before
     r = await app.state.http.get(f"{FRIGATE}/api/events", params=params)
     r.raise_for_status()
-    keys = ("id", "camera", "label", "start_time", "end_time", "has_clip", "has_snapshot")
+    keys = ("id", "camera", "label", "start_time", "end_time", "has_clip", "has_snapshot", "sub_label")
     return [{k: e.get(k) for k in keys} for e in r.json()]
 
 
@@ -530,11 +531,16 @@ async def clip(eid: str, download: bool = False):
 class SettingsIn(BaseModel):
     event_days: int = Field(ge=1, le=365)
     continuous_days: int = Field(ge=0, le=90)
+    faces: bool
 
 
 @app.get("/api/system")
 async def system():
-    result = {"settings": store.settings, "online": False}
+    result = {
+        "settings": {**store.settings, "faces": faces_enabled(store.settings)},
+        "faces_support": faces_support(),
+        "online": False,
+    }
     try:
         r = await app.state.http.get(f"{FRIGATE}/api/stats", timeout=5)
         r.raise_for_status()
@@ -558,8 +564,67 @@ async def system():
 
 @app.put("/api/settings")
 async def save_settings(body: SettingsIn):
+    if body.faces and faces_support() == "no":
+        raise HTTPException(400, "Questo processore non supporta il riconoscimento dei volti (manca AVX2).")
     store.set_settings(body.model_dump())
     return {"restarted": await apply_config()}
+
+
+# --- Volti -------------------------------------------------------------------
+
+FACE_NAME = re.compile(r"^[^\W_][\w' -]{0,29}$")
+MAX_PHOTO = 15 * 1024 * 1024
+
+
+def face_url(name: str, action: str) -> str:
+    if not FACE_NAME.match(name) or name.strip().lower() == "train":
+        raise HTTPException(400, "Nome non valido: usa solo lettere, numeri e spazi.")
+    return f"{FRIGATE}/api/faces/{quote(name.strip(), safe='')}/{action}"
+
+
+async def known_faces() -> dict[str, list[str]]:
+    r = await app.state.http.get(f"{FRIGATE}/api/faces")
+    r.raise_for_status()
+    # "train" contiene i volti visti ma non ancora assegnati.
+    return {name: files for name, files in r.json().items() if name != "train"}
+
+
+@app.get("/api/faces")
+async def list_faces():
+    faces = await known_faces()
+    return [{"name": n, "photos": len(f)} for n, f in sorted(faces.items())]
+
+
+@app.post("/api/faces/{name}")
+async def add_face(name: str, request: Request):
+    """Riceve una foto (JPEG, PNG o WebP) come corpo della richiesta."""
+    url = face_url(name, "register")
+    photo = bytearray()
+    async for chunk in request.stream():
+        photo += chunk
+        if len(photo) > MAX_PHOTO:
+            raise HTTPException(413, "Foto troppo grande (massimo 15 MB).")
+    if not (photo.startswith((b"\xff\xd8", b"\x89PNG")) or photo[8:12] == b"WEBP"):
+        raise HTTPException(400, "Formato non supportato: usa una foto JPEG o PNG.")
+    r = await app.state.http.post(url, files={"file": ("foto", bytes(photo))}, timeout=60)
+    if not r.is_success:
+        if "No face" in r.text:
+            raise HTTPException(400, "Nessun volto trovato: usa una foto nitida e frontale.")
+        if "not enabled" in r.text:
+            raise HTTPException(409, "Attiva prima il riconoscimento dei volti.")
+        raise HTTPException(502, "Frigate non ha accettato la foto. Riprova tra un minuto.")
+    return {"ok": True}
+
+
+@app.delete("/api/faces/{name}")
+async def delete_face(name: str):
+    url = face_url(name, "delete")
+    files = (await known_faces()).get(name)
+    if files is None:
+        raise HTTPException(404, "Persona non trovata")
+    r = await app.state.http.post(url, json={"ids": files})
+    r.raise_for_status()
+    return {"ok": True}
 
 
 @app.post("/api/restart")
